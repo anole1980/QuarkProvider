@@ -9,10 +9,12 @@ final class ItemID {
     private let aliasLock = NSLock()
     private let aliasFileURL: URL
     private let legacyMirrorURL: URL?
+    let pinStore: PinStore
 
     init(directory: URL, legacyMirrorDirectory: URL? = nil) {
         self.aliasFileURL = directory.appendingPathComponent("path-aliases.json")
         self.legacyMirrorURL = legacyMirrorDirectory?.appendingPathComponent("path-aliases.json")
+        self.pinStore = PinStore(fileURL: directory.appendingPathComponent("pinned-items.json"))
     }
 
     private func clean(_ p: String) -> String {
@@ -139,9 +141,11 @@ final class QuarkItem: NSObject, NSFileProviderItem {
     let isDirectory: Bool
     let byteSize: Int64
     let modified: Date
+    var pinStore: PinStore?
 
     init(identifier: NSFileProviderItemIdentifier, remotePath: String?, name: String,
-         parentID: NSFileProviderItemIdentifier, isDirectory: Bool, size: Int64, mtime: Date) {
+         parentID: NSFileProviderItemIdentifier, isDirectory: Bool, size: Int64, mtime: Date,
+         pinStore: PinStore? = nil) {
         self.identifier = identifier
         self.remotePath = remotePath
         self.name = name
@@ -149,12 +153,14 @@ final class QuarkItem: NSObject, NSFileProviderItem {
         self.isDirectory = isDirectory
         self.byteSize = size
         self.modified = mtime
+        self.pinStore = pinStore
     }
 
     convenience init(entry: QuarkEntry, parent: NSFileProviderItemIdentifier, itemID: ItemID) {
         self.init(identifier: itemID.encode(entry.path), remotePath: entry.path,
                   name: entry.name, parentID: parent,
-                  isDirectory: entry.isDirectory, size: entry.size, mtime: entry.mtime)
+                  isDirectory: entry.isDirectory, size: entry.size, mtime: entry.mtime,
+                  pinStore: itemID.pinStore)
     }
 
     /// 从路径推导的最小信息（缓存未命中时兜底）
@@ -164,7 +170,8 @@ final class QuarkItem: NSObject, NSFileProviderItem {
         return QuarkItem(
             identifier: itemID.encode(path), remotePath: path, name: name,
             parentID: parentPath.map(itemID.encode) ?? .rootContainer,
-            isDirectory: false, size: 0, mtime: Date(timeIntervalSince1970: 0))
+            isDirectory: false, size: 0, mtime: Date(timeIntervalSince1970: 0),
+            pinStore: itemID.pinStore)
     }
 
     // MARK: NSFileProviderItem
@@ -186,7 +193,19 @@ final class QuarkItem: NSObject, NSFileProviderItem {
         if let versionOverride { return versionOverride }
         return NSFileProviderItemVersion(
             contentVersion: Data("\(Self.thumbGen)-\(Int(modified.timeIntervalSince1970))-\(byteSize)".utf8),
-            metadataVersion: Data("\(Self.metaGen)-\(Int(modified.timeIntervalSince1970))-\(byteSize)-\(parentID.rawValue)-\(name)".utf8))
+            metadataVersion: Data("\(Self.metaGen)-\(Int(modified.timeIntervalSince1970))-\(byteSize)-\(parentID.rawValue)-\(name)-pin\(isPinnedByUser ? 1 : 0)".utf8))
+    }
+
+    var isPinnedByUser: Bool { pinStore?.isPinned(identifier) ?? false }
+
+    var userInfo: [AnyHashable: Any]? {
+        let pinnable = identifier != .rootContainer && identifier != .trashContainer
+            && identifier != .workingSet && parentID != .trashContainer
+        return ["pinned": pinnable ? isPinnedByUser : false, "pinnable": pinnable]
+    }
+
+    var contentPolicy: NSFileProviderContentPolicy {
+        isPinnedByUser ? .downloadEagerlyAndKeepDownloaded : .inherited
     }
     var isUploaded: Bool { true }
     var isShared: Bool { false }
@@ -202,5 +221,43 @@ final class QuarkItem: NSObject, NSFileProviderItem {
         }
         return [.allowsReading, .allowsWriting, .allowsReparenting,
                 .allowsRenaming, .allowsTrashing, .allowsDeleting]
+    }
+}
+
+/// 按账号持久化「固定到本地」的 itemIdentifier 集合
+final class PinStore {
+    private let lock = NSLock()
+    private var pinnedIDs: Set<String>
+    private let fileURL: URL
+
+    init(fileURL: URL) {
+        self.fileURL = fileURL
+        if let data = try? Data(contentsOf: fileURL),
+           let list = try? JSONDecoder().decode([String].self, from: data) {
+            self.pinnedIDs = Set(list)
+        } else {
+            self.pinnedIDs = []
+        }
+    }
+
+    func isPinned(_ identifier: NSFileProviderItemIdentifier) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return pinnedIDs.contains(identifier.rawValue)
+    }
+
+    func setPinned(_ pinned: Bool, for identifiers: [NSFileProviderItemIdentifier]) {
+        lock.lock()
+        defer { lock.unlock() }
+        for id in identifiers {
+            if pinned {
+                pinnedIDs.insert(id.rawValue)
+            } else {
+                pinnedIDs.remove(id.rawValue)
+            }
+        }
+        guard let data = try? JSONEncoder().encode(pinnedIDs.sorted()) else { return }
+        try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: fileURL, options: .atomic)
     }
 }

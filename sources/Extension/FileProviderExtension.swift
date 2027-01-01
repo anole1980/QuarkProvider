@@ -6,7 +6,9 @@ import UniformTypeIdentifiers
 import os
 
 @objc(FileProviderExtension)
-final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
+final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, NSFileProviderCustomAction, NSFileProviderServicing {
+    private let cacheActionSourcesLock = NSLock()
+    private var cacheActionSources: [String: CacheActionsServiceSource] = [:]
     static let log = Logger(subsystem: "com.guobin.quarkpan", category: "ext")
 
     private let domain: NSFileProviderDomain
@@ -439,7 +441,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
             let pid = t.parentID.map(NSFileProviderItemIdentifier.init(rawValue:)) ?? .trashContainer
             return QuarkItem(identifier: identifier, remotePath: t.path, name: t.name,
                              parentID: pid, isDirectory: t.isDirectory,
-                             size: t.size, mtime: Date(timeIntervalSince1970: t.mtime))
+                             size: t.size, mtime: Date(timeIntervalSince1970: t.mtime), pinStore: itemID.pinStore)
         }
         guard let path = itemID.decode(identifier) else { throw QuarkErrors.noSuchItem() }
         let parent = ItemID.parentPath(of: path).map(itemID.encode) ?? .rootContainer
@@ -641,7 +643,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         insert(entry)
         return QuarkItem(identifier: item.itemIdentifier, remotePath: path,
                          name: item.name, parentID: item.parentID,
-                         isDirectory: item.isDirectory, size: truth.size, mtime: truth.mtime)
+                         isDirectory: item.isDirectory, size: truth.size, mtime: truth.mtime,
+                         pinStore: itemID.pinStore)
     }
 
     func fetchContents(for itemIdentifier: NSFileProviderItemIdentifier,
@@ -834,7 +837,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
                     for (p, e) in cacheSnapshot where p.hasPrefix(childPrefix) {
                         let pid = ItemID.parentPath(of: p).map(itemID.encode) ?? item.itemIdentifier
                         let q = QuarkItem(identifier: itemID.encode(p), remotePath: p, name: e.name, parentID: pid,
-                                          isDirectory: e.isDirectory, size: e.isDirectory ? 0 : e.size, mtime: e.mtime)
+                                          isDirectory: e.isDirectory, size: e.isDirectory ? 0 : e.size, mtime: e.mtime,
+                                          pinStore: itemID.pinStore)
                         subtree[q.identifier.rawValue] = q
                     }
                     wsLock.lock()
@@ -1015,6 +1019,109 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
     private func signalWorkingSet() {
         guard let mgr = NSFileProviderManager(for: domain) else { return }
         mgr.signalEnumerator(for: .workingSet) { _ in }
+    }
+
+    // MARK: - 右键自定义动作（固定到本地 / 取消固定 / 释放空间）
+
+    private static let actionPin = "com.guobin.quarkpan.action.pinItem"
+    private static let actionUnpin = "com.guobin.quarkpan.action.unpinItem"
+    private static let actionEvict = "com.guobin.quarkpan.action.evictCache"
+
+    func performAction(identifier actionIdentifier: NSFileProviderExtensionActionIdentifier,
+                       onItemsWithIdentifiers itemIdentifiers: [NSFileProviderItemIdentifier],
+                       completionHandler: @escaping (Error?) -> Void) -> Progress {
+        let targets = itemIdentifiers.filter {
+            guard $0 != .rootContainer, $0 != .trashContainer, $0 != .workingSet else { return false }
+            if let item = try? cachedItem(for: $0) as? QuarkItem, item.parentID == .trashContainer {
+                return false
+            }
+            return true
+        }
+        let progress = Progress(totalUnitCount: Int64(max(targets.count, 1)))
+        switch actionIdentifier.rawValue {
+        case Self.actionPin, Self.actionUnpin:
+            itemID.pinStore.setPinned(actionIdentifier.rawValue == Self.actionPin, for: targets)
+            pushPinMetadataUpdates(for: targets)
+            progress.completedUnitCount = progress.totalUnitCount
+            completionHandler(nil)
+        case Self.actionEvict:
+            guard let mgr = NSFileProviderManager(for: domain) else {
+                progress.completedUnitCount = progress.totalUnitCount
+                completionHandler(QuarkErrors.serverUnreachable("无法访问文件提供程序管理器"))
+                return progress
+            }
+            let lock = NSLock()
+            var finished = false
+            var firstError: Error?
+            let group = DispatchGroup()
+            progress.cancellationHandler = {
+                lock.lock()
+                defer { lock.unlock() }
+                if !finished {
+                    finished = true
+                    completionHandler(NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
+                }
+            }
+            for id in targets {
+                group.enter()
+                mgr.evictItem(identifier: id) { error in
+                    lock.lock()
+                    if firstError == nil, let error { firstError = error }
+                    lock.unlock()
+                    progress.completedUnitCount += 1
+                    group.leave()
+                }
+            }
+            DispatchQueue.global().async {
+                group.wait()
+                lock.lock()
+                if finished {
+                    lock.unlock()
+                    return
+                }
+                finished = true
+                let err = firstError
+                lock.unlock()
+                self.signalWorkingSet()
+                completionHandler(err)
+            }
+        default:
+            progress.completedUnitCount = progress.totalUnitCount
+            completionHandler(NSError(domain: NSCocoaErrorDomain, code: NSFeatureUnsupportedError))
+        }
+        return progress
+    }
+
+    private func pushPinMetadataUpdates(for identifiers: [NSFileProviderItemIdentifier]) {
+        var itemsByKey: [String: QuarkItem] = [:]
+        for id in identifiers {
+            if let item = try? cachedItem(for: id) as? QuarkItem {
+                itemsByKey[id.rawValue] = item
+            }
+        }
+        guard !itemsByKey.isEmpty else { return }
+        wsLock.lock()
+        for (key, item) in itemsByKey { wsStore[key] = item }
+        wsVersion &+= 1
+        wsDeltas.append((wsVersion, Set(itemsByKey.keys), []))
+        if wsDeltas.count > 64 { wsDeltas.removeFirst(wsDeltas.count - 64) }
+        wsLock.unlock()
+        signalWorkingSet()
+    }
+
+    func supportedServiceSources(for itemIdentifier: NSFileProviderItemIdentifier,
+                                 completionHandler: @escaping ([NSFileProviderServiceSource]?, Error?) -> Void) -> Progress {
+        cacheActionSourcesLock.lock()
+        if let existing = cacheActionSources[itemIdentifier.rawValue] {
+            cacheActionSourcesLock.unlock()
+            completionHandler([existing], nil)
+            return Progress()
+        }
+        let source = CacheActionsServiceSource(itemIdentifier: itemIdentifier, provider: self)
+        cacheActionSources[itemIdentifier.rawValue] = source
+        cacheActionSourcesLock.unlock()
+        completionHandler([source], nil)
+        return Progress()
     }
 
     // MARK: - 目录自动刷新
@@ -1563,7 +1670,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
             guard let rp = item.remotePath, let np = rewrite(rp) else { continue }
             wsStore[key] = QuarkItem(identifier: item.identifier, remotePath: np, name: item.name,
                                           parentID: item.parentID, isDirectory: item.isDirectory,
-                                          size: item.byteSize, mtime: item.modified)
+                                          size: item.byteSize, mtime: item.modified, pinStore: itemID.pinStore)
         }
         wsLock.unlock()
 
@@ -2980,7 +3087,8 @@ extension FileProviderExtension: NSFileProviderPartialContentFetching {
                     insert(QuarkEntry(name: it.name, path: path, fid: info.fid, isDirectory: false,
                                       size: fileSize, mtime: mtime, thumbnailURL: entry(for: path)?.thumbnailURL))
                     item = QuarkItem(identifier: it.identifier, remotePath: it.remotePath, name: it.name,
-                                     parentID: it.parentID, isDirectory: false, size: fileSize, mtime: mtime)
+                                     parentID: it.parentID, isDirectory: false, size: fileSize, mtime: mtime,
+                                     pinStore: itemID.pinStore)
                 }
 
                 let ps = settings
@@ -3042,5 +3150,76 @@ extension FileProviderExtension: NSFileProviderPartialContentFetching {
         progress.cancellationHandler = { task.cancel() }
         partialRegistry.register(id: fetchID, item: itemIdentifier, path: path, task: task)
         return progress
+    }
+}
+
+@objc(RFCacheActionsProtocol)
+protocol RFCacheActionsProtocol {
+    func performCacheAction(_ action: String, reply: @escaping (Bool, String?) -> Void)
+    func queryPinned(_ reply: @escaping (Bool) -> Void)
+}
+
+extension FileProviderExtension {
+    func isPinnedForCacheService(_ itemIdentifier: NSFileProviderItemIdentifier) -> Bool {
+        itemID.pinStore.isPinned(itemIdentifier)
+    }
+}
+
+private final class CacheActionsServiceSource: NSObject, NSFileProviderServiceSource {
+    let serviceName = NSFileProviderServiceName(rawValue: "com.guobin.fileprovider.cache-actions")
+    private let handler: CacheActionsXPCHandler
+
+    init(itemIdentifier: NSFileProviderItemIdentifier, provider: FileProviderExtension) {
+        self.handler = CacheActionsXPCHandler(itemIdentifier: itemIdentifier, provider: provider)
+        super.init()
+    }
+
+    func makeListenerEndpoint() throws -> NSXPCListenerEndpoint {
+        handler.listener.endpoint
+    }
+}
+
+private final class CacheActionsXPCHandler: NSObject, RFCacheActionsProtocol, NSXPCListenerDelegate {
+    let listener: NSXPCListener
+    private let itemIdentifier: NSFileProviderItemIdentifier
+    private weak var provider: FileProviderExtension?
+
+    init(itemIdentifier: NSFileProviderItemIdentifier, provider: FileProviderExtension) {
+        self.itemIdentifier = itemIdentifier
+        self.provider = provider
+        self.listener = NSXPCListener.anonymous()
+        super.init()
+        listener.delegate = self
+        listener.resume()
+    }
+
+    func performCacheAction(_ action: String, reply: @escaping (Bool, String?) -> Void) {
+        guard let provider else {
+            reply(false, "File Provider 扩展已停止")
+            return
+        }
+        let actionID: NSFileProviderExtensionActionIdentifier
+        switch action {
+        case "pin": actionID = NSFileProviderExtensionActionIdentifier(rawValue: "com.guobin.quarkpan.action.pinItem")
+        case "unpin": actionID = NSFileProviderExtensionActionIdentifier(rawValue: "com.guobin.quarkpan.action.unpinItem")
+        case "evict": actionID = NSFileProviderExtensionActionIdentifier(rawValue: "com.guobin.quarkpan.action.evictCache")
+        default:
+            reply(false, "不支持的操作: \(action)")
+            return
+        }
+        _ = provider.performAction(identifier: actionID, onItemsWithIdentifiers: [itemIdentifier]) { error in
+            reply(error == nil, error?.localizedDescription)
+        }
+    }
+
+    func queryPinned(_ reply: @escaping (Bool) -> Void) {
+        reply(provider?.isPinnedForCacheService(itemIdentifier) ?? false)
+    }
+
+    func listener(_ listener: NSXPCListener, shouldAcceptNewConnection newConnection: NSXPCConnection) -> Bool {
+        newConnection.exportedInterface = NSXPCInterface(with: RFCacheActionsProtocol.self)
+        newConnection.exportedObject = self
+        newConnection.resume()
+        return true
     }
 }
