@@ -27,6 +27,8 @@ protocol RFStreamSessionProtocol {
 protocol LoopbackStreamSource: AnyObject {
     var streamSize: Int64 { get }
     var sourcePathExtension: String { get }
+    var fileURL: URL { get }
+    var isChannelRetired: Bool { get }
     func readChunk(start: Int64, length: Int64) throws -> Data
     func connectionOpened()
     func connectionClosed()
@@ -217,6 +219,8 @@ private final class StreamSessionSource: LoopbackStreamSource {
 
     var streamSize: Int64 { size }
     var sourcePathExtension: String { channel.fileURL.pathExtension }
+    var fileURL: URL { channel.fileURL }
+    var isChannelRetired: Bool { channel.isRetired }
 
     func readChunk(start: Int64, length: Int64) throws -> Data {
         let data = try channel.fetchRange(start: start, length: length)

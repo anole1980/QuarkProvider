@@ -1395,6 +1395,29 @@ final class LoopbackStreamServer {
         return !isHead
     }
 
+    // 播放器暂停期间 HTTP 连接断开后，10s 空闲关闭会把旧通道 retire；
+    // 稳定 URL 再次收到请求时必须按 fileURL 重建/复用存活通道，不能一直用死路由。
+    private func rebuildSessionSource(for fileURL: URL, replacing oldSource: LoopbackStreamSource) -> LoopbackStreamSource? {
+        let sem = DispatchSemaphore(value: 0)
+        var result: LoopbackStreamSource?
+        StreamPlaybackCoordinator.shared.makeSource(for: fileURL) { source in
+            result = source
+            sem.signal()
+        }
+        guard sem.wait(timeout: .now() + 35) == .success, let source = result else {
+            StreamPlaybackCoordinator.logger.error("边下边存重建会话源失败或超时: \(fileURL.lastPathComponent, privacy: .public)")
+            return nil
+        }
+        let token = Self.stableKey(for: fileURL.path)
+        lock.lock()
+        if (routes[token] as? LoopbackStreamSource) === oldSource {
+            routes[token] = source
+        }
+        lock.unlock()
+        StreamPlaybackCoordinator.logger.info("边下边存已按请求重建会话源: \(fileURL.lastPathComponent, privacy: .public)")
+        return source
+    }
+
     private func serveSource(_ client: Int32, source: LoopbackStreamSource, lines: [String], isHead: Bool) {
         let size = source.streamSize
         guard let range = parseByteRange(lines: lines, size: size) else {
@@ -1405,24 +1428,51 @@ final class LoopbackStreamServer {
         guard sendRangeHeader(client, size: size, range: range,
                               ext: source.sourcePathExtension.lowercased(), isHead: isHead) else { return }
 
-        source.connectionOpened()
-        defer { source.connectionClosed() }
+        var current = source
+        current.connectionOpened()
+        defer { current.connectionClosed() }
 
         var offset = range.start
         var remaining = range.end - range.start + 1
         let chunkSize: Int64 = 512 * 1024
+        let token = Self.stableKey(for: current.fileURL.path)
+        var retries = 0
         while remaining > 0 {
             if clientDisconnected(client) { break }
             let want = min(chunkSize, remaining)
-            guard let data = try? source.readChunk(start: offset, length: want), !data.isEmpty else { break }
-            if clientDisconnected(client) { break }
-            let ok = data.withUnsafeBytes { raw -> Bool in
-                guard let base = raw.baseAddress else { return false }
-                return sendRaw(client, base, data.count)
+            do {
+                let data = try current.readChunk(start: offset, length: want)
+                guard !data.isEmpty else {
+                    throw NSError(domain: "LoopbackStream", code: -4,
+                                  userInfo: [NSLocalizedDescriptionKey: "返回空数据"])
+                }
+                if clientDisconnected(client) { break }
+                let ok = data.withUnsafeBytes { raw -> Bool in
+                    guard let base = raw.baseAddress else { return false }
+                    return sendRaw(client, base, data.count)
+                }
+                guard ok else { break }
+                offset += Int64(data.count)
+                remaining -= Int64(data.count)
+                retries = 0
+            } catch {
+                retries += 1
+                StreamPlaybackCoordinator.logger.error("边下边存流读取失败（第\(retries, privacy: .public)次）: \(error.localizedDescription, privacy: .public)")
+                guard retries <= 4, !clientDisconnected(client) else { break }
+                Thread.sleep(forTimeInterval: Double(retries) * 0.5)
+                if current.isChannelRetired,
+                   let rebuilt = rebuildSessionSource(for: current.fileURL, replacing: current) {
+                    let old = current
+                    current = rebuilt
+                    old.connectionClosed()
+                    current.connectionOpened()
+                    lock.lock()
+                    if (routes[token] as? LoopbackStreamSource) === old {
+                        routes[token] = rebuilt
+                    }
+                    lock.unlock()
+                }
             }
-            guard ok else { break }
-            offset += Int64(data.count)
-            remaining -= Int64(data.count)
         }
     }
 
@@ -1446,11 +1496,23 @@ final class LoopbackStreamServer {
             return
         }
 
+        let filePath: String
         if let source = route as? LoopbackStreamSource {
-            serveSource(client, source: source, lines: lines, isHead: isHead)
-            return
+            var effective = source
+            if effective.isChannelRetired,
+               let rebuilt = rebuildSessionSource(for: effective.fileURL, replacing: effective) {
+                effective = rebuilt
+            }
+            if !effective.isChannelRetired {
+                serveSource(client, source: effective, lines: lines, isHead: isHead)
+                return
+            }
+            filePath = effective.fileURL.path
+        } else {
+            guard let path = route as? String else { return }
+            filePath = path
         }
-        guard let path = route as? String else { return }
+        let path = filePath
 
         let fd = open(path, O_RDONLY)
         guard fd >= 0 else {
