@@ -656,6 +656,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     private var localVideoMode = false
     private var lastLocalVideoOpenAt = Date.distantPast
     private var reopenWindowWorkItem: DispatchWorkItem?
+    private var didActivateAtStartup = false
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        didActivateAtStartup = true
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDelegate.shared = self
@@ -694,7 +699,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                 NSApp.setActivationPolicy(.accessory)
                 // 预览播放已在进行则不重挂空闲退出（presentDirectPlayback 已取消）
                 if playerController == nil { resetIdleExitTimer() }
-            } else if localPlayers.isEmpty && !localVideoMode {
+            } else if localPlayers.isEmpty && !localVideoMode && didActivateAtStartup {
                 createWindow()
                 if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-settings"), CommandLine.arguments.count > idx + 1 {
                     self.settingsWC?.snapshotAllTabs(to: CommandLine.arguments[idx + 1])
@@ -720,24 +725,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         idleTimer = nil
     }
 
-    /// 常驻模式下用户双击 QuarkPan.app（或 LaunchServices 随 openFile 发来的 reopen）：
-    /// 延迟 0.25s 再决定是否建配置窗口；若紧随其后有视频 openFile 事件则会被取消，避免打开视频时顺带弹设置窗。
+    /// 常驻模式下 reopen（双击 QuarkPan.app 或视频双击附带的 reopen）统一延迟判定：
+    /// 只有距上次视频打开超过 3s 且未被 openInPlaceLocalVideos 取消才建配置窗口。
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if windowCreated {
-            window?.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            return true
-        }
         reopenWindowWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self, !self.windowCreated else { return }
-            // 视频打开附带的 reopen 可能晚于 openFiles 到达，避免误弹设置窗口并恢复 Dock 图标
-            guard Date().timeIntervalSince(self.lastLocalVideoOpenAt) > 1.0 else { return }
+            guard let self else { return }
+            guard Date().timeIntervalSince(self.lastLocalVideoOpenAt) > 3.0 else { return }
             self.idleTimer?.invalidate()
             self.createWindow()
         }
         reopenWindowWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
         return false
     }
 
