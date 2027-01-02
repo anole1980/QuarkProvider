@@ -1,4 +1,5 @@
 import Foundation
+import os.log
 import AppKit
 import CoreServices
 import UniformTypeIdentifiers
@@ -768,6 +769,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
 
     private func openInPlaceLocalVideos(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
+        let logger = Logger(subsystem: "com.guobin.quarkpan", category: "open-in-place")
+        logger.info("宿主收到打开请求 count=\(urls.count) first=\(urls[0].lastPathComponent, privacy: .public) mode=\(GlobalSettingsStore.current.videoOpenMode, privacy: .public)")
         let mountmap = AccountStore.loadMountMap()
         localVideoMode = true
         lastLocalVideoOpenAt = Date()
@@ -784,9 +787,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                 inPlace = ProviderSettings.effective(SharedConfig.load(accountID: AccountStore.defaultAccountID)?.settings).inPlacePlayback
             }
             if inPlace {
-                // 本地回环 HTTP URL → 播放器 Range 拉流 → POSIX pread → 对应域扩展 fetchPartialContents（飞牛/夸克通用）
-                let streamURL = LoopbackStreamServer.shared.url(for: u)
-                openDirectExternalPlayer(streamURL, originalFileURL: u)
+                if GlobalSettingsStore.current.videoOpenMode == "streamCache" {
+                    // 边下边存：优先连扩展会话下载器；扩展不支持或失败时回退纯分片回环
+                    StreamPlaybackCoordinator.shared.makeSource(for: u) { source in
+                        DispatchQueue.main.async {
+                            let streamURL: URL
+                            if let source {
+                                streamURL = LoopbackStreamServer.shared.url(for: u, source: source)
+                            } else {
+                                streamURL = LoopbackStreamServer.shared.url(for: u)
+                            }
+                            logger.info("回环流地址就绪 useSession=\(source != nil) url=\(streamURL.absoluteString, privacy: .public)")
+                            self.openDirectExternalPlayer(streamURL, originalFileURL: u)
+                        }
+                    }
+                } else {
+                    // 本地回环 HTTP URL → 播放器 Range 拉流 → POSIX pread → 对应域扩展 fetchPartialContents（飞牛/夸克通用）
+                    let streamURL = LoopbackStreamServer.shared.url(for: u)
+                    openDirectExternalPlayer(streamURL, originalFileURL: u)
+                }
             } else {
                 // 关闭原地接管时也走指定播放器，避免 NSWorkspace.open 回跳到作为默认 handler 的本进程形成死循环
                 openDirectExternalPlayer(u, originalFileURL: u)
@@ -839,8 +858,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
             guard seen.insert(bid).inserted else { continue }
             // 先校验该 App 已被 LaunchServices 安装注册，避免 open -b 弹系统报错窗
             guard NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) != nil else { continue }
-            if launchViaLaunchServices(bundleID: bid, url: playbackURL) { return }
+            let launched = launchViaLaunchServices(bundleID: bid, url: playbackURL)
+            Logger(subsystem: "com.guobin.quarkpan", category: "open-in-place").info("拉起外部播放器 bid=\(bid, privacy: .public) ok=\(launched)")
+            if launched { return }
         }
+        Logger(subsystem: "com.guobin.quarkpan", category: "open-in-place").info("无可用外部播放器，回退内置 AVPlayer")
         playLocalAVPlayer(playbackURL, title: originalFileURL.lastPathComponent)
     }
 
@@ -1235,7 +1257,7 @@ final class LoopbackStreamServer {
     static let shared = LoopbackStreamServer()
 
     private let lock = NSLock()
-    private var routes: [String: String] = [:]
+    private var routes: [String: Any] = [:]
     private var serverFD: Int32 = -1
     private(set) var port: UInt16 = 0
     private let ioQueue = DispatchQueue(label: "com.guobin.quarkpan.streamserver.io", qos: .userInitiated, attributes: .concurrent)
@@ -1246,6 +1268,16 @@ final class LoopbackStreamServer {
         if serverFD < 0 { startLocked() }
         let token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         routes[token] = fileURL.path
+        let name = fileURL.lastPathComponent.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "video"
+        return URL(string: "http://127.0.0.1:\(port)/\(token)/\(name)")!
+    }
+
+    func url(for fileURL: URL, source: LoopbackStreamSource) -> URL {
+        lock.lock()
+        defer { lock.unlock() }
+        if serverFD < 0 { startLocked() }
+        let token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        routes[token] = source
         let name = fileURL.lastPathComponent.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "video"
         return URL(string: "http://127.0.0.1:\(port)/\(token)/\(name)")!
     }
@@ -1292,18 +1324,80 @@ final class LoopbackStreamServer {
             }
             var yes: Int32 = 1
             setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
-            var tv = timeval(tv_sec: 30, tv_usec: 0)
+            var tv = timeval(tv_sec: 5, tv_usec: 0)
             setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
             ioQueue.async { self.serve(client) }
         }
     }
 
-    private func pathForRequest(target: String) -> String? {
+    private func routeForRequest(target: String) -> Any? {
         let comps = target.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)[0]
             .split(separator: "/").map(String.init)
         guard let token = comps.first else { return nil }
         lock.lock(); defer { lock.unlock() }
         return routes[token]
+    }
+
+    private func parseByteRange(lines: [String], size: Int64) -> (start: Int64, end: Int64, isRange: Bool)? {
+        var start: Int64 = 0
+        var end: Int64 = max(size - 1, 0)
+        var isRange = false
+        for line in lines.dropFirst() {
+            let kv = line.split(separator: ":", maxSplits: 1)
+            guard kv.count == 2, kv[0].lowercased() == "range" else { continue }
+            let val = kv[1].trimmingCharacters(in: .whitespaces)
+            guard val.hasPrefix("bytes=") else { continue }
+            let nums = val.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false)
+            guard let s = nums.first.flatMap({ Int64($0) }), s >= 0 else { continue }
+            start = s
+            if nums.count > 1, let e = Int64(nums[1]) { end = e }
+            isRange = true
+        }
+        guard size > 0, start < size, end >= start else { return nil }
+        return (start, min(end, size - 1), isRange)
+    }
+
+    private func sendRangeHeader(_ client: Int32, size: Int64, range: (start: Int64, end: Int64, isRange: Bool),
+                                 ext: String, isHead: Bool) -> Bool {
+        let length = range.end - range.start + 1
+        let mime = ["mp4", "m4v", "mov"].contains(ext) ? "video/mp4" : "video/x-matroska"
+        var header = "HTTP/1.1 \(range.isRange ? 206 : 200) \(range.isRange ? "Partial Content" : "OK")\r\n"
+        header += "Content-Type: \(mime)\r\nAccept-Ranges: bytes\r\nContent-Length: \(length)\r\n"
+        if range.isRange { header += "Content-Range: bytes \(range.start)-\(range.end)/\(size)\r\n" }
+        header += "Connection: close\r\n\r\n"
+        guard sendAll(client, Array(header.utf8)) else { return false }
+        return !isHead
+    }
+
+    private func serveSource(_ client: Int32, source: LoopbackStreamSource, lines: [String], isHead: Bool) {
+        let size = source.streamSize
+        guard let range = parseByteRange(lines: lines, size: size) else {
+            let h = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */\(size)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            _ = sendAll(client, Array(h.utf8))
+            return
+        }
+        guard sendRangeHeader(client, size: size, range: range,
+                              ext: source.sourcePathExtension.lowercased(), isHead: isHead) else { return }
+
+        source.connectionOpened()
+        defer { source.connectionClosed() }
+
+        var offset = range.start
+        var remaining = range.end - range.start + 1
+        let chunkSize: Int64 = 512 * 1024
+        while remaining > 0 {
+            if clientDisconnected(client) { break }
+            let want = min(chunkSize, remaining)
+            guard let data = try? source.readChunk(start: offset, length: want), !data.isEmpty else { break }
+            if clientDisconnected(client) { break }
+            let ok = data.withUnsafeBytes { raw -> Bool in
+                guard let base = raw.baseAddress else { return false }
+                return sendRaw(client, base, data.count)
+            }
+            guard ok else { break }
+            offset += Int64(data.count)
+            remaining -= Int64(data.count)
+        }
     }
 
     private func serve(_ client: Int32) {
@@ -1321,10 +1415,16 @@ final class LoopbackStreamServer {
         let parts = lines.first?.split(separator: " ") ?? []
         guard parts.count >= 2 else { return }
         let isHead = parts[0].uppercased() == "HEAD"
-        guard let path = pathForRequest(target: String(parts[1])) else {
+        guard let route = routeForRequest(target: String(parts[1])) else {
             _ = sendAll(client, Array("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8))
             return
         }
+
+        if let source = route as? LoopbackStreamSource {
+            serveSource(client, source: source, lines: lines, isHead: isHead)
+            return
+        }
+        guard let path = route as? String else { return }
 
         let fd = open(path, O_RDONLY)
         guard fd >= 0 else {
@@ -1379,6 +1479,21 @@ final class LoopbackStreamServer {
             offset += Int64(n)
             remaining -= Int64(n)
         }
+    }
+
+    private func clientDisconnected(_ client: Int32) -> Bool {
+        var pfd = pollfd(fd: client, events: Int16(POLLIN), revents: 0)
+        let r = poll(&pfd, 1, 0)
+        if r <= 0 { return false }
+        guard pfd.revents & (Int16(POLLIN) | Int16(POLLHUP) | Int16(POLLERR)) != 0 else { return false }
+        var byte: UInt8 = 0
+        let n = recv(client, &byte, 1, Int32(MSG_PEEK | MSG_DONTWAIT))
+        if n == 0 { return true }
+        if n < 0 {
+            let e = errno
+            return !(e == EAGAIN || e == EWOULDBLOCK)
+        }
+        return false
     }
 
     private func sendRaw(_ client: Int32, _ base: UnsafeRawPointer, _ count: Int) -> Bool {

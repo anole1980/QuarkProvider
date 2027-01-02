@@ -19,6 +19,7 @@ swiftc -O -swift-version 5 \
   "$ROOT/sources/Shared/QuarkTVClient.swift" \
   "$ROOT/sources/Shared/CancelIPC.swift" \
   "$ROOT/sources/Host/SettingsUI.swift" \
+  "$ROOT/sources/Host/StreamSessionClient.swift" \
   "$ROOT/sources/Host/main.swift" \
   -o "$APP/Contents/MacOS/QuarkPan"
 

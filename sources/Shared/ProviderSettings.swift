@@ -76,14 +76,21 @@ struct GlobalSettings: Codable, Equatable {
     var playerOrder: String = "auto"
     var spotlightNoMat: Bool = true
     var idleExitMinutes: Int = 5
+    var videoOpenMode: String = "partial"
+    var streamCloseAction: String = "pause"
 
-    init(playerOrder: String = "auto", spotlightNoMat: Bool = true, idleExitMinutes: Int = 5) {
+    init(playerOrder: String = "auto", spotlightNoMat: Bool = true, idleExitMinutes: Int = 5,
+         videoOpenMode: String = "partial", streamCloseAction: String = "pause") {
         self.playerOrder = playerOrder
         self.spotlightNoMat = spotlightNoMat
         self.idleExitMinutes = idleExitMinutes
+        self.videoOpenMode = videoOpenMode
+        self.streamCloseAction = streamCloseAction
     }
 
-    private enum CodingKeys: String, CodingKey { case playerOrder, spotlightNoMat, idleExitMinutes }
+    private enum CodingKeys: String, CodingKey {
+        case playerOrder, spotlightNoMat, idleExitMinutes, videoOpenMode, streamCloseAction
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -91,6 +98,8 @@ struct GlobalSettings: Codable, Equatable {
         playerOrder = try c.decodeIfPresent(String.self, forKey: .playerOrder) ?? "auto"
         spotlightNoMat = try c.decodeIfPresent(Bool.self, forKey: .spotlightNoMat) ?? true
         idleExitMinutes = try c.decodeIfPresent(Int.self, forKey: .idleExitMinutes) ?? 5
+        videoOpenMode = try c.decodeIfPresent(String.self, forKey: .videoOpenMode) ?? "partial"
+        streamCloseAction = try c.decodeIfPresent(String.self, forKey: .streamCloseAction) ?? "pause"
     }
 }
 

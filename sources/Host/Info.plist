@@ -21,6 +21,10 @@
 			<string>Default</string>
 			<key>LSTypeIsPackage</key>
 			<false/>
+			<key>NSDownloadsUbiquitousContents</key>
+			<true/>
+			<key>NSResolvesUbiquitousConflicts</key>
+			<true/>
 		</dict>
 		<dict>
 			<key>CFBundleTypeExtensions</key>
@@ -35,6 +39,10 @@
 			<string>Default</string>
 			<key>LSTypeIsPackage</key>
 			<false/>
+			<key>NSDownloadsUbiquitousContents</key>
+			<true/>
+			<key>NSResolvesUbiquitousConflicts</key>
+			<true/>
 		</dict>
 		<dict>
 			<key>CFBundleTypeExtensions</key>
@@ -49,6 +57,10 @@
 			<string>Default</string>
 			<key>LSTypeIsPackage</key>
 			<false/>
+			<key>NSDownloadsUbiquitousContents</key>
+			<true/>
+			<key>NSResolvesUbiquitousConflicts</key>
+			<true/>
 		</dict>
 		<dict>
 			<key>CFBundleTypeExtensions</key>
@@ -63,6 +75,10 @@
 			<string>Default</string>
 			<key>LSTypeIsPackage</key>
 			<false/>
+			<key>NSDownloadsUbiquitousContents</key>
+			<true/>
+			<key>NSResolvesUbiquitousConflicts</key>
+			<true/>
 		</dict>
 		<dict>
 			<key>CFBundleTypeExtensions</key>
@@ -77,6 +93,10 @@
 			<string>Default</string>
 			<key>LSTypeIsPackage</key>
 			<false/>
+			<key>NSDownloadsUbiquitousContents</key>
+			<true/>
+			<key>NSResolvesUbiquitousConflicts</key>
+			<true/>
 		</dict>
 		<dict>
 			<key>CFBundleTypeExtensions</key>
@@ -91,6 +111,10 @@
 			<string>Default</string>
 			<key>LSTypeIsPackage</key>
 			<false/>
+			<key>NSDownloadsUbiquitousContents</key>
+			<true/>
+			<key>NSResolvesUbiquitousConflicts</key>
+			<true/>
 		</dict>
 		<dict>
 			<key>CFBundleTypeExtensions</key>
@@ -105,6 +129,10 @@
 			<string>Default</string>
 			<key>LSTypeIsPackage</key>
 			<false/>
+			<key>NSDownloadsUbiquitousContents</key>
+			<true/>
+			<key>NSResolvesUbiquitousConflicts</key>
+			<true/>
 		</dict>
 		<dict>
 			<key>CFBundleTypeExtensions</key>
@@ -119,6 +147,10 @@
 			<string>Default</string>
 			<key>LSTypeIsPackage</key>
 			<false/>
+			<key>NSDownloadsUbiquitousContents</key>
+			<true/>
+			<key>NSResolvesUbiquitousConflicts</key>
+			<true/>
 		</dict>
 		<dict>
 			<key>CFBundleTypeExtensions</key>
@@ -133,6 +165,10 @@
 			<string>Default</string>
 			<key>LSTypeIsPackage</key>
 			<false/>
+			<key>NSDownloadsUbiquitousContents</key>
+			<true/>
+			<key>NSResolvesUbiquitousConflicts</key>
+			<true/>
 		</dict>
 		<dict>
 			<key>CFBundleTypeExtensions</key>
@@ -147,6 +183,10 @@
 			<string>Default</string>
 			<key>LSTypeIsPackage</key>
 			<false/>
+			<key>NSDownloadsUbiquitousContents</key>
+			<true/>
+			<key>NSResolvesUbiquitousConflicts</key>
+			<true/>
 		</dict>
 		<dict>
 			<key>CFBundleTypeExtensions</key>
@@ -161,6 +201,10 @@
 			<string>Default</string>
 			<key>LSTypeIsPackage</key>
 			<false/>
+			<key>NSDownloadsUbiquitousContents</key>
+			<true/>
+			<key>NSResolvesUbiquitousConflicts</key>
+			<true/>
 		</dict>
 		<dict>
 			<key>CFBundleTypeExtensions</key>
@@ -175,6 +219,10 @@
 			<string>Default</string>
 			<key>LSTypeIsPackage</key>
 			<false/>
+			<key>NSDownloadsUbiquitousContents</key>
+			<true/>
+			<key>NSResolvesUbiquitousConflicts</key>
+			<true/>
 		</dict>
 		<dict>
 			<key>CFBundleTypeExtensions</key>
@@ -189,6 +237,10 @@
 			<string>Default</string>
 			<key>LSTypeIsPackage</key>
 			<false/>
+			<key>NSDownloadsUbiquitousContents</key>
+			<true/>
+			<key>NSResolvesUbiquitousConflicts</key>
+			<true/>
 		</dict>
 		<dict>
 			<key>CFBundleTypeExtensions</key>
@@ -203,6 +255,10 @@
 			<string>Default</string>
 			<key>LSTypeIsPackage</key>
 			<false/>
+			<key>NSDownloadsUbiquitousContents</key>
+			<true/>
+			<key>NSResolvesUbiquitousConflicts</key>
+			<true/>
 		</dict>
 		<dict>
 			<key>CFBundleTypeExtensions</key>
@@ -217,6 +273,10 @@
 			<string>Default</string>
 			<key>LSTypeIsPackage</key>
 			<false/>
+			<key>NSDownloadsUbiquitousContents</key>
+			<true/>
+			<key>NSResolvesUbiquitousConflicts</key>
+			<true/>
 		</dict>
 		<dict>
 			<key>CFBundleTypeExtensions</key>
@@ -231,6 +291,10 @@
 			<string>Default</string>
 			<key>LSTypeIsPackage</key>
 			<false/>
+			<key>NSDownloadsUbiquitousContents</key>
+			<true/>
+			<key>NSResolvesUbiquitousConflicts</key>
+			<true/>
 		</dict>
 		<dict>
 			<key>CFBundleTypeExtensions</key>
@@ -245,6 +309,10 @@
 			<string>Default</string>
 			<key>LSTypeIsPackage</key>
 			<false/>
+			<key>NSDownloadsUbiquitousContents</key>
+			<true/>
+			<key>NSResolvesUbiquitousConflicts</key>
+			<true/>
 		</dict>
 		<dict>
 			<key>CFBundleTypeExtensions</key>
@@ -259,6 +327,10 @@
 			<string>Default</string>
 			<key>LSTypeIsPackage</key>
 			<false/>
+			<key>NSDownloadsUbiquitousContents</key>
+			<true/>
+			<key>NSResolvesUbiquitousConflicts</key>
+			<true/>
 		</dict>
 		<dict>
 			<key>CFBundleTypeExtensions</key>
@@ -273,6 +345,10 @@
 			<string>Default</string>
 			<key>LSTypeIsPackage</key>
 			<false/>
+			<key>NSDownloadsUbiquitousContents</key>
+			<true/>
+			<key>NSResolvesUbiquitousConflicts</key>
+			<true/>
 		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
@@ -291,6 +367,10 @@
 				<string>org.matroska.mkv</string>
 				<string>org.webmproject.webm</string>
 			</array>
+			<key>NSDownloadsUbiquitousContents</key>
+			<true/>
+			<key>NSResolvesUbiquitousConflicts</key>
+			<true/>
 		</dict>
 	</array>
 	<key>CFBundleExecutable</key>
@@ -310,11 +390,13 @@
 		<string>MacOSX</string>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>6</string>
+	<string>11</string>
 	<key>DTPlatformName</key>
 	<string>macosx</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>12.0</string>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 	<key>LSSupportsOpeningFilesInPlace</key>
 	<true/>
 	<key>LSUIElement</key>
@@ -324,10 +406,14 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSDownloadsUbiquitousContents</key>
+	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string></string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSResolvesUbiquitousConflicts</key>
+	<true/>
 	<key>NSServices</key>
 	<array>
 		<dict>

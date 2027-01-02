@@ -223,6 +223,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTextFieldDel
     private var intOptionValues: [String: [Int]] = [:]
     private var globalPlayerOrderValues: [String] = ["auto", "iina", "vlc", "quicktime", "builtin"]
     private var globalIdleMinutesValues: [Int] = [1, 5, 15, 30, 0]
+    private var globalVideoOpenModeValues: [String] = ["partial", "streamCache"]
+    private var globalStreamCloseValues: [String] = ["pause", "continue", "discard"]
 
     private static let tabTitles: [(String, String)] = [
         ("账户与连接", "person.circle"),
@@ -1174,6 +1176,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTextFieldDel
             popupRow("播放器选择", "双击挂载内视频时使用的播放器（对所有账号生效）", key: "g_playerOrder",
                      options: [("自动（跟随系统默认）", "auto"), ("指定 IINA", "iina"), ("指定 VLC", "vlc"), ("指定 QuickTime Player", "quicktime"), ("内置 AVPlayer 窗口", "builtin")],
                      current: g.playerOrder),
+            popupRow("视频打开模式", "边下边存：边播边后台下满整文件并物化，关闭播放器后可续传", key: "g_videoOpenMode",
+                     options: [("纯分片流（按需拉取，不落盘）", "partial"), ("边下边存（全量落盘 + 实时转发）", "streamCache")],
+                     current: g.videoOpenMode),
+            popupRow("关闭播放器后动作", "边下边存模式下，所有播放器断开连接 25 秒后执行（暂停后下次播放自动续传）", key: "g_streamCloseAction",
+                     options: [("暂停下载并保留进度（默认）", "pause"), ("继续后台下载", "continue"), ("停止并丢弃未下完缓存", "discard")],
+                     current: g.streamCloseAction),
             toggleRow("阻止 Spotlight 索引拉取文件", "免物化 mdworker 进程，防止后台索引触发整文件下载", key: "g_spotlightNoMat", value: g.spotlightNoMat),
             popupRow("后台服务空闲自动退出", "静默拉起宿主后，空闲多久自动退出", key: "g_idleExitMinutes",
                      options: [("1 分钟", 1), ("5 分钟（默认）", 5), ("15 分钟", 15), ("30 分钟", 30), ("永不自动退出", 0)], current: g.idleExitMinutes),
@@ -1230,6 +1238,18 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTextFieldDel
             guard globalPlayerOrderValues.indices.contains(idx) else { return }
             GlobalSettingsStore.update { $0.playerOrder = globalPlayerOrderValues[idx] }
             app.setStatus("已保存全局播放器顺序", .systemGreen)
+            return
+        }
+        if key == "g_videoOpenMode" {
+            guard globalVideoOpenModeValues.indices.contains(idx) else { return }
+            GlobalSettingsStore.update { $0.videoOpenMode = globalVideoOpenModeValues[idx] }
+            app.setStatus("已保存全局视频打开模式", .systemGreen)
+            return
+        }
+        if key == "g_streamCloseAction" {
+            guard globalStreamCloseValues.indices.contains(idx) else { return }
+            GlobalSettingsStore.update { $0.streamCloseAction = globalStreamCloseValues[idx] }
+            app.setStatus("已保存关闭播放器后的下载动作", .systemGreen)
             return
         }
         if key == "g_idleExitMinutes" {
