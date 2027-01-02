@@ -1250,11 +1250,14 @@ extension PlayerWindowController: NSTableViewDataSource, NSTableViewDelegate {
 
 // MARK: - 本地回环流式代理（HTTP Range → POSIX pread 挂载文件）
 
-/// 仅监听 127.0.0.1 随机端口；每个连接独立 open/fstat/pread/close 文件描述符，
-/// 512KB 分块发送 + SO_NOSIGPIPE + Connection: close。播放器读取完全按需触发扩展分片拉取。
+/// 仅监听 127.0.0.1 固定端口（记忆上次端口，冲突时顺延少量端口）；每个连接独立 open/fstat/pread/close，
+/// 512KB 分块发送 + SO_NOSIGPIPE + Connection: close。URL 对同一文件路径保持稳定，
+/// 使外部播放器（如 IINA/mpv 按 URL MD5 索引 watch_later）能命中自己的续播进度。
 final class LoopbackStreamServer {
     static let shared = LoopbackStreamServer()
 
+    private static let defaultPreferredPort: UInt16 = 38127
+    private static let preferredPortKey = "loopbackStreamPreferredPort"
     private let lock = NSLock()
     private var routes: [String: Any] = [:]
     private var serverFD: Int32 = -1
@@ -1265,7 +1268,7 @@ final class LoopbackStreamServer {
         lock.lock()
         defer { lock.unlock() }
         if serverFD < 0 { startLocked() }
-        let token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let token = Self.stableKey(for: fileURL.path)
         routes[token] = fileURL.path
         let name = fileURL.lastPathComponent.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "video"
         return URL(string: "http://127.0.0.1:\(port)/\(token)/\(name)")!
@@ -1275,39 +1278,63 @@ final class LoopbackStreamServer {
         lock.lock()
         defer { lock.unlock() }
         if serverFD < 0 { startLocked() }
-        let token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let token = Self.stableKey(for: fileURL.path)
         routes[token] = source
         let name = fileURL.lastPathComponent.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "video"
         return URL(string: "http://127.0.0.1:\(port)/\(token)/\(name)")!
     }
 
-    private func startLocked() {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { return }
-        var yes: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
-        var addr = sockaddr_in()
-        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = 0
-        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
-        let bindResult = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+    private static func stableKey(for path: String) -> String {
+        let bytes = Array(path.utf8)
+        func fnv1a(_ seed: UInt64) -> UInt64 {
+            var h = seed
+            for b in bytes {
+                h ^= UInt64(b)
+                h &*= 1099511628211
             }
+            return h
         }
-        guard bindResult == 0, listen(fd, 64) == 0 else {
-            close(fd)
+        let a = fnv1a(14695981039346656037)
+        let b = fnv1a(1099511628211 ^ 0x9E3779B97F4A7C15)
+        return String(format: "%016llX%016llX", CUnsignedLongLong(a), CUnsignedLongLong(b))
+    }
+
+    private func startLocked() {
+        let saved = UserDefaults.standard.integer(forKey: Self.preferredPortKey)
+        let preferred = (saved >= 1024 && saved < 65535) ? saved : Int(Self.defaultPreferredPort)
+
+        var fd: Int32 = -1
+        var boundPort: UInt16 = 0
+        for offset in 0..<20 {
+            let raw = preferred + offset
+            guard raw < 65535, let candidate = UInt16(exactly: raw) else { continue }
+            let s = socket(AF_INET, SOCK_STREAM, 0)
+            guard s >= 0 else { continue }
+            var yes: Int32 = 1
+            setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+            var addr = sockaddr_in()
+            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = candidate.bigEndian
+            addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+            let bindResult = withUnsafePointer(to: &addr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    bind(s, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            if bindResult == 0 {
+                fd = s
+                boundPort = candidate
+                break
+            }
+            close(s)
+        }
+        guard fd >= 0, listen(fd, 64) == 0 else {
+            if fd >= 0 { close(fd) }
             return
         }
-        var bound = sockaddr_in()
-        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-        withUnsafeMutablePointer(to: &bound) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                _ = getsockname(fd, $0, &len)
-            }
-        }
-        port = UInt16(bigEndian: bound.sin_port)
+        port = boundPort
+        UserDefaults.standard.set(Int(port), forKey: Self.preferredPortKey)
         serverFD = fd
         Thread.detachNewThread { [weak self] in self?.acceptLoop() }
     }
